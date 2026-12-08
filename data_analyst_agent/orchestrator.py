@@ -9,7 +9,7 @@ from langgraph.graph import END, StateGraph
 from data_cleaning_agent import make_lightweight_data_cleaning_agent
 from eda_workflow.eda_workflow import make_eda_baseline_workflow
 
-from data_analyst_agent.guardrails import check_pii_columns
+from data_analyst_agent.guardrails import check_pii
 
 logger = logging.getLogger(__name__)
 AGENT_NAME = "data_analyst_agent"
@@ -32,6 +32,9 @@ class DataAnalystAgent:
     ----------
     response : dict or None
         Raw output from the last ``invoke_workflow`` call.
+
+    After a run, ``get_status()`` reports how it ended: ``"complete"``,
+    ``"blocked_pii"`` or ``"cleaning_failed"``.
     """
 
     def __init__(self, model, checkpointer: Optional[object] = None) -> None:
@@ -60,9 +63,12 @@ class DataAnalystAgent:
                 "user_instructions": user_instructions,
                 "max_retries": max_retries,
                 "retry_count": retry_count,
+                "status": "running",
                 "pii_flagged_columns": [],
                 "data_cleaned": None,
                 "cleaning_response": {},
+                "cleaning_error": None,
+                "cleaning_summary": None,
                 "eda_response": {},
             },
             **kwargs,
@@ -101,6 +107,27 @@ class DataAnalystAgent:
             return self.response.get("pii_flagged_columns", [])
         return []
 
+    def get_status(self) -> Optional[str]:
+        """Return how the last run ended, or ``None`` if nothing has run.
+
+        One of ``"complete"``, ``"blocked_pii"`` or ``"cleaning_failed"``.
+        """
+        if self.response:
+            return self.response.get("status")
+        return None
+
+    def get_cleaning_error(self) -> Optional[str]:
+        """Return the cleaning agent's error message, if cleaning failed."""
+        if self.response:
+            return self.response.get("cleaning_error")
+        return None
+
+    def get_cleaning_summary(self) -> Optional[str]:
+        """Return the cleaning agent's summary of what it changed, if any."""
+        if self.response:
+            return self.response.get("cleaning_summary")
+        return None
+
 
 def make_data_analyst_agent(model, checkpointer: Optional[object] = None):
     """Build a parent graph that orchestrates existing cleaning and EDA graphs."""
@@ -121,19 +148,22 @@ def make_data_analyst_agent(model, checkpointer: Optional[object] = None):
         user_instructions: Optional[str]
         max_retries: int
         retry_count: int
+        status: str
         pii_flagged_columns: list
         data_cleaned: Optional[dict]
         cleaning_response: dict
+        cleaning_error: Optional[str]
+        cleaning_summary: Optional[str]
         eda_response: dict
 
     def pii_check_node(state: OrchestrationState) -> dict:
         """Flag columns that look like PII before any LLM call."""
         logger.info("Running PII guardrail")
-        columns = list(state.get("data_raw", {}).keys())
-        flagged = check_pii_columns(columns)
+        flagged = check_pii(state.get("data_raw", {}))
         if flagged:
             logger.warning("PII guardrail flagged columns: %s", flagged)
-        return {"pii_flagged_columns": flagged}
+            return {"pii_flagged_columns": list(flagged), "status": "blocked_pii"}
+        return {"pii_flagged_columns": []}
 
     def route_after_pii_check(state: OrchestrationState) -> str:
         """Block the pipeline if PII columns were detected."""
@@ -155,34 +185,62 @@ def make_data_analyst_agent(model, checkpointer: Optional[object] = None):
             }
         )
 
-        return {
-            "data_cleaned": cleaning_response.get("data_cleaned"),
+        data_cleaned = cleaning_response.get("data_cleaned")
+        error = cleaning_response.get("data_cleaner_error")
+        if error:
+            logger.error("Cleaning failed: %s", error)
+
+        update = {
+            "data_cleaned": data_cleaned,
             "cleaning_response": cleaning_response,
+            "cleaning_error": error,
+            "cleaning_summary": cleaning_response.get("change_summary"),
         }
+        if not data_cleaned or error:
+            update["status"] = "cleaning_failed"
+            if not error:
+                update["cleaning_error"] = "Cleaning produced no data."
+        return update
 
     def run_eda_node(state: OrchestrationState) -> dict:
         """Invoke the EDA sub-graph on the cleaned data."""
         logger.info("Running EDA graph")
+
+        # The EDA graph has no input for extra context, but it folds every entry
+        # in ``observations`` into its final synthesis. Seed one with what the
+        # cleaning step did so the summary and recommendations account for it.
+        observations = {}
+        context = []
+        if state.get("user_instructions"):
+            context.append(
+                f"Cleaning instructions given by the analyst: {state['user_instructions']}"
+            )
+        for line in (state.get("cleaning_summary") or "").splitlines():
+            line = line.strip().lstrip("-*").strip()
+            if line:
+                context.append(line)
+        if context:
+            observations["data_cleaning"] = context
 
         # Map the cleaned data onto the EDA sub-graph's expected inputs.
         eda_response = eda_graph.invoke(
             {
                 "dataframe": state.get("data_cleaned"),
                 "results": {},
-                "observations": {},
+                "observations": observations,
                 "current_step": "",
                 "summary": "",
                 "recommendations": [],
             }
         )
 
-        return {"eda_response": eda_response}
+        return {"eda_response": eda_response, "status": "complete"}
 
     def route_after_cleaning(state: OrchestrationState) -> str:
         """Route to EDA if cleaning succeeded, otherwise end."""
-        if state.get("data_cleaned"):
+        if state.get("data_cleaned") and not state.get("cleaning_error"):
             return "run_eda"
-        logger.warning("Cleaning produced no data; skipping EDA")
+        logger.warning("Cleaning did not succeed; skipping EDA")
         return "end"
 
     workflow = StateGraph(OrchestrationState)

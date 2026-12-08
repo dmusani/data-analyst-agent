@@ -29,7 +29,15 @@ if __name__ == "__main__":
         user_instructions="Apply standard cleaning, then keep types consistent.",
     )
 
-    print("\n=== Pipeline Complete ===\n")
+    status = agent.get_status()
+    print(f"\n=== Pipeline Finished: {status} ===\n")
+
+    if status == "blocked_pii":
+        print(f"Blocked: possible PII in columns {agent.get_pii_flags()}")
+        raise SystemExit(1)
+    if status == "cleaning_failed":
+        print(f"Cleaning failed: {agent.get_cleaning_error()}")
+        raise SystemExit(1)
 
     cleaned_df = agent.get_data_cleaned()
     summary = agent.get_eda_summary()
@@ -40,6 +48,9 @@ if __name__ == "__main__":
         print(cleaned_df.head())
     else:
         print("No cleaned data produced.")
+
+    print("\n=== Cleaning Summary ===")
+    print(agent.get_cleaning_summary() or "No cleaning summary produced.")
 
     print("\n=== EDA Summary ===")
     print(summary or "No summary produced.")
