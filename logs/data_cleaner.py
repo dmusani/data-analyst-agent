@@ -10,28 +10,24 @@ def data_cleaner(data_raw):
         # Strip leading/trailing whitespace and collapse repeated spaces
         data_cleaned[col] = data_cleaned[col].str.strip().str.replace(r'\s+', ' ', regex=True)
         
-        # Convert to proper case for categorical columns
-        if data_cleaned[col].nunique() < 10:  # Assuming few distinct values
+        # Convert to proper case for categorical columns (excluding ID-like columns)
+        if col not in ['Transaction ID']:  # Assuming Transaction ID is ID-like
             data_cleaned[col] = data_cleaned[col].str.title()
     
     # Step 3: Handle outliers in numeric columns
     for col in data_cleaned.select_dtypes(include=[np.number]).columns:
-        # Compute IQR
-        Q1 = data_cleaned[col].quantile(0.25)
-        Q3 = data_cleaned[col].quantile(0.75)
-        IQR = Q3 - Q1
-        lower_fence = Q1 - 1.5 * IQR
-        upper_fence = Q3 + 1.5 * IQR
-        
-        # Check if the column contains whole numbers
-        is_whole = data_cleaned[col].dropna().mod(1).eq(0).all()
-        
-        # Cap values outside the fences
-        data_cleaned[col] = data_cleaned[col].clip(lower_fence, upper_fence)
-        
-        # Round if the column is whole numbers
-        if is_whole:
-            data_cleaned[col] = data_cleaned[col].round()
+        if col not in ['Transaction ID']:  # Skip ID-like columns
+            Q1 = data_cleaned[col].quantile(0.25)
+            Q3 = data_cleaned[col].quantile(0.75)
+            IQR = Q3 - Q1
+            lower_fence = Q1 - 1.5 * IQR
+            upper_fence = Q3 + 1.5 * IQR
+            
+            # Cap values outside the fences
+            is_whole = data_cleaned[col].dropna().mod(1).eq(0).all()
+            data_cleaned[col] = data_cleaned[col].clip(lower=lower_fence, upper=upper_fence)
+            if is_whole:
+                data_cleaned[col] = data_cleaned[col].round()
     
     # Step 4: Impute missing values
     for col in data_cleaned.columns:
