@@ -21,8 +21,5 @@ build/
 dist/
 *.egg-info/
 
-# Generated graph diagram
-graph.png
-
 # macOS
 .DS_Store
