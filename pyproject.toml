@@ -13,10 +13,10 @@ langgraph = "~0.2.0"
 langchain = "~0.3.0"
 langchain-openai = "~0.2.0"
 python-dotenv = "^1.0.0"
-# Point these two paths at your own Week 3 and Week 4 projects,
-# using whatever folder names you gave them. Then run `poetry lock`.
-data-cleaning-agent = { path = "../data-cleaning-agent-start", develop = true }
-eda-workflow = { path = "../eda-workflow-start", develop = true }
+# The Week 3 (cleaning) and Week 4 (EDA) projects, installed from GitHub so
+# anyone can `poetry install` without a matching local folder layout.
+data-cleaning-agent = { git = "https://github.com/dmusani/data-cleaning-agent-start.git", branch = "main" }
+eda-workflow = { git = "https://github.com/dmusani/eda-workflow.git", branch = "main" }
 
 [build-system]
 requires = ["poetry-core"]
